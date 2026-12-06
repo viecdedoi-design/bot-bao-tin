@@ -20,10 +20,12 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Cai thu vien
-        run: pip install feedparser requests
+      - name: Cai font va thu vien dung video
+        run: |
+          sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+          pip install feedparser requests edge-tts moviepy pillow
 
-      - name: Chay quet tin
+      - name: Chay quet tin va dung video
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
