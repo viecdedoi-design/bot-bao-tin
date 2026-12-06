@@ -15,13 +15,21 @@ from PIL import Image, ImageDraw, ImageFont
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("CHAT_ID", "").strip()
 
-TRUY_VAN_TIN = (
+# Bật/tắt quét thêm tin toàn cầu (True = lấy cả tin VN + tin lạ/hot quốc tế)
+LAY_TIN_TOAN_CAU = True
+
+TRUY_VAN_VN = (
     "(bắt giữ OR tạm giữ OR khởi tố OR triệt phá OR đua xe OR quái xế "
-    "OR tai nạn OR camera hành trình OR lừa đảo OR xôn xao OR gây chú ý)"
+    "OR tai nạn OR camera hành trình OR lừa đảo OR xôn xao OR kỳ lạ)"
+)
+
+TRUY_VAN_QUOC_TE = (
+    "(bizarre OR strange OR viral OR arrested OR caught on camera OR "
+    "unbelievable OR world record OR mystery)"
 )
 
 TU_KHOA_LOAI_BO = [
-    "tự tử", "treo cổ", "nhảy cầu", "tự sát", "cảnh nóng", "khiêu dâm", "lộ clip nhạy cảm"
+    "tự tử", "treo cổ", "nhảy cầu", "tự sát", "suicide", "cảnh nóng", "khiêu dâm", "lộ clip nhạy cảm"
 ]
 
 FILE_LICH_SU = "da_gui.json"
@@ -33,7 +41,7 @@ MAU_MO_DAU = [
     "Tưởng chỉ là chuyện nhỏ thôi ai ngờ diễn biến lại như thế này: ",
     "Nghe qua sự việc này xem có đáng bàn không: ",
     "Mới đây lại xuất hiện thêm một câu chuyện thu hút nhiều chú ý: ",
-    "Không ít người đang bàn tán xôn xao về vụ việc: ",
+    "Bên trời Tây cũng vừa có chuyện khiến dân mạng bàn tán: ",
 ]
 
 MAU_CHUYEN_Y = [
@@ -50,13 +58,34 @@ MAU_KET_BAI = [
     "Theo bạn thì câu chuyện này kết thúc ra sao?",
     "Nghe xong thấy có gì đáng lưu ý không, anh em cùng trao đổi nhé!",
     "Mỗi người một góc nhìn, bạn chấm tình huống này mấy điểm?",
-    "Còn ai chưa rõ chi tiết thì xem thêm và bình luận phía dưới nhé!",
+    "Còn ai chưa rõ chi tiết thì bình luận góc nhìn phía dưới nhé!",
 ]
 
 
-def tao_url_google_news(tu_khoa):
+def tao_url_google_news(tu_khoa, quoc_te=False):
     q = urllib.parse.quote(f"{tu_khoa} when:2d")
+    if quoc_te:
+        return f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
     return f"https://news.google.com/rss/search?q={q}&hl=vi&gl=VN&ceid=VN:vi"
+
+
+def dich_sang_tieng_viet(text):
+    if not text:
+        return ""
+    try:
+        url = (
+            "https://translate.googleapis.com/translate_a/single"
+            f"?client=gtx&sl=auto&tl=vi&dt=t&q={urllib.parse.quote(text)}"
+        )
+        res = requests.get(url, timeout=10)
+        if res.status_code == 200:
+            data = res.json()
+            dich = "".join(part[0] for part in data[0] if part and part[0])
+            if dich.strip():
+                return dich.strip()
+    except Exception as e:
+        print("Lỗi dịch tiếng Việt:", e)
+    return text
 
 
 def lam_sach_van_ban(raw_html):
@@ -151,23 +180,23 @@ def tai_font(co_chu, dam=True):
 
 
 def tao_anh_nen_video(url_anh, tieu_de, file_anh_ra):
-    W, H = 1080, 1920
-    canvas = Image.new("RGB", (W, H), (15, 18, 28))
+    W, H = 1140, 2028
+    canvas = Image.new("RGB", (W, H), (14, 18, 29))
     draw = ImageDraw.Draw(canvas)
 
-    draw.rectangle([(60, 140), (1020, 225)], fill=(220, 38, 38))
-    font_muc = tai_font(38, dam=True)
-    draw.text((85, 162), "CHUYỆN NÓNG • KỂ LẠI KHÁC GÓC", font=font_muc, fill=(255, 255, 255))
+    draw.rectangle([(70, 150), (1070, 240)], fill=(220, 38, 38))
+    font_muc = tai_font(40, dam=True)
+    draw.text((100, 174), "CHUYỆN NÓNG & LẠ • KỂ LẠI KHÁC GÓC", font=font_muc, fill=(255, 255, 255))
 
-    font_td = tai_font(52, dam=True)
-    cac_dong_td = textwrap.wrap(tieu_de, width=30)[:4]
-    y_text = 265
+    font_td = tai_font(56, dam=True)
+    cac_dong_td = textwrap.wrap(tieu_de, width=28)[:4]
+    y_text = 280
     for dong in cac_dong_td:
-        draw.text((65, y_text), dong, font=font_td, fill=(255, 232, 102))
-        y_text += 70
+        draw.text((75, y_text), dong, font=font_td, fill=(255, 232, 102))
+        y_text += 74
 
-    vung_anh_top = y_text + 30
-    vung_anh_cao = 760
+    vung_anh_top = y_text + 35
+    vung_anh_cao = 820
     anh_bai = None
     if url_anh:
         try:
@@ -180,20 +209,27 @@ def tao_anh_nen_video(url_anh, tieu_de, file_anh_ra):
             print("Lỗi tải ảnh:", e)
 
     if anh_bai:
-        ti_le = min(960 / anh_bai.width, vung_anh_cao / anh_bai.height)
+        ti_le = min(1000 / anh_bai.width, vung_anh_cao / anh_bai.height)
         w_moi = int(anh_bai.width * ti_le)
         h_moi = int(anh_bai.height * ti_le)
         anh_resize = anh_bai.resize((w_moi, h_moi), Image.Resampling.LANCZOS)
+        draw.rounded_rectangle(
+            [(W - w_moi) // 2 - 8, vung_anh_top + (vung_anh_cao - h_moi) // 2 - 8,
+             (W + w_moi) // 2 + 8, vung_anh_top + (vung_anh_cao - h_moi) // 2 + h_moi + 8],
+            radius=20,
+            fill=(38, 48, 74),
+        )
         x_dan = (W - w_moi) // 2
         y_dan = vung_anh_top + (vung_anh_cao - h_moi) // 2
         canvas.paste(anh_resize, (x_dan, y_dan))
     else:
-        draw.rectangle([(60, vung_anh_top), (1020, vung_anh_top + 600)], fill=(30, 38, 56))
+        draw.rounded_rectangle([(70, vung_anh_top), (1070, vung_anh_top + 680)], radius=24, fill=(28, 36, 56))
+        draw.rectangle([(70, vung_anh_top + 310), (1070, vung_anh_top + 370)], fill=(220, 38, 38))
         font_phu = tai_font(42, dam=True)
-        draw.text((220, vung_anh_top + 270), "TỔNG HỢP & DIỄN GIẢI LẠI", font=font_phu, fill=(210, 220, 240))
+        draw.text((170, vung_anh_top + 318), "ĐANG CẬP NHẬT DIỄN BIẾN SỰ VIỆC", font=font_phu, fill=(255, 255, 255))
 
-    font_footer = tai_font(38, dam=True)
-    draw.text((135, 1685), "Bình luận góc nhìn của bạn & follow kênh nhé!", font=font_footer, fill=(255, 255, 255))
+    font_footer = tai_font(40, dam=True)
+    draw.text((155, 1785), "Bình luận góc nhìn của bạn ở phía dưới nhé!", font=font_footer, fill=(255, 255, 255))
 
     canvas.save(file_anh_ra, quality=92)
 
@@ -206,7 +242,14 @@ def dung_video_mp4(url_anh, tieu_de, loi_doc, file_mp4):
     tao_anh_nen_video(url_anh, tieu_de, file_anh)
 
     audio = AudioFileClip(file_mp3)
-    clip = ImageClip(file_anh).with_duration(audio.duration + 0.5).with_audio(audio)
+    thoi_luong = audio.duration + 0.5
+    clip = (
+        ImageClip(file_anh)
+        .with_duration(thoi_luong)
+        .resized(lambda t: 1.0 + 0.05 * (t / max(thoi_luong, 1)))
+        .cropped(width=1080, height=1920, x_center=570, y_center=1014)
+        .with_audio(audio)
+    )
     clip.write_videofile(
         file_mp4,
         fps=24,
@@ -240,40 +283,56 @@ def chay_quet_tin():
     co_tin_moi = False
     tong_gui = 0
 
-    rss_url = tao_url_google_news(TRUY_VAN_TIN)
-    feed = feedparser.parse(rss_url)
+    cac_nguon = [(TRUY_VAN_VN, False)]
+    if LAY_TIN_TOAN_CAU:
+        cac_nguon.append((TRUY_VAN_QUOC_TE, True))
 
-    for entry in getattr(feed, "entries", [])[:25]:
+    for tu_khoa, la_quoc_te in cac_nguon:
         if tong_gui >= 3:
             break
 
-        link = getattr(entry, "link", "").strip()
-        tieu_de = lam_sach_van_ban(getattr(entry, "title", ""))
-        tom_tat = lam_sach_van_ban(getattr(entry, "summary", ""))
-        if not tieu_de or tieu_de in da_gui:
-            continue
+        rss_url = tao_url_google_news(tu_khoa, quoc_te=la_quoc_te)
+        feed = feedparser.parse(rss_url)
 
-        noi_dung_kiem_tra = f"{tieu_de} {tom_tat}".lower()
-        if any(bad in noi_dung_kiem_tra for bad in TU_KHOA_LOAI_BO):
-            continue
+        for entry in getattr(feed, "entries", [])[:20]:
+            if tong_gui >= 3:
+                break
 
-        url_anh = lay_anh_tu_trang_dich(link)
-        loi_doc = viet_lai_loi_doc(tieu_de, tom_tat)
+            link = getattr(entry, "link", "").strip()
+            tieu_de = lam_sach_van_ban(getattr(entry, "title", ""))
+            tom_tat = lam_sach_van_ban(getattr(entry, "summary", ""))
+            if not tieu_de:
+                continue
 
-        file_mp4 = f"tin_{tong_gui + 1}.mp4"
-        try:
-            dung_video_mp4(url_anh, tieu_de, loi_doc, file_mp4)
-            caption = (
-                f"🎬 {tieu_de}\n\n"
-                f"🔗 Nguồn đối chiếu: {link}"
-            )
-            if gui_video_telegram(file_mp4, caption):
-                da_gui.add(tieu_de)
-                co_tin_moi = True
-                tong_gui += 1
-                print(f"Đã dựng & gửi video: {tieu_de}")
-        except Exception as e:
-            print("Lỗi dựng video:", e)
+            if la_quoc_te:
+                tieu_de = dich_sang_tieng_viet(tieu_de)
+                tom_tat = dich_sang_tieng_viet(tom_tat)
+
+            if tieu_de in da_gui:
+                continue
+
+            noi_dung_kiem_tra = f"{tieu_de} {tom_tat}".lower()
+            if any(bad in noi_dung_kiem_tra for bad in TU_KHOA_LOAI_BO):
+                continue
+
+            url_anh = lay_anh_tu_trang_dich(link)
+            loi_doc = viet_lai_loi_doc(tieu_de, tom_tat)
+
+            file_mp4 = f"tin_{tong_gui + 1}.mp4"
+            try:
+                dung_video_mp4(url_anh, tieu_de, loi_doc, file_mp4)
+                nhan_vung = "🌍 Quốc tế" if la_quoc_te else "🇻🇳 Trong nước"
+                caption = (
+                    f"🎬 [{nhan_vung}] {tieu_de}\n\n"
+                    f"🔗 Nguồn đối chiếu: {link}"
+                )
+                if gui_video_telegram(file_mp4, caption):
+                    da_gui.add(tieu_de)
+                    co_tin_moi = True
+                    tong_gui += 1
+                    print(f"Đã dựng & gửi video ({nhan_vung}): {tieu_de}")
+            except Exception as e:
+                print("Lỗi dựng video:", e)
 
     if co_tin_moi:
         luu_lich_su(da_gui)
