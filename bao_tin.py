@@ -2,6 +2,7 @@ import asyncio
 import html
 import json
 import os
+import random
 import re
 import textwrap
 import urllib.parse
@@ -26,6 +27,32 @@ TU_KHOA_LOAI_BO = [
 FILE_LICH_SU = "da_gui.json"
 GIONG_DOC = "vi-VN-NamMinhNeural"
 
+MAU_MO_DAU = [
+    "Chuyện này đang làm cộng đồng mạng rôm rả: ",
+    "Vừa nổi lên một pha khiến nhiều người phải dừng lại xem: ",
+    "Tưởng chỉ là chuyện nhỏ thôi ai ngờ diễn biến lại như thế này: ",
+    "Nghe qua sự việc này xem có đáng bàn không: ",
+    "Mới đây lại xuất hiện thêm một câu chuyện thu hút nhiều chú ý: ",
+    "Không ít người đang bàn tán xôn xao về vụ việc: ",
+]
+
+MAU_CHUYEN_Y = [
+    "Chi tiết cụ thể hơn là ",
+    "Theo thông tin ghi nhận thì ",
+    "Diễn biến tiếp theo cho thấy ",
+    "Điểm đáng chú ý của vụ này là ",
+    "Câu chuyện thực tế xoay quanh việc ",
+]
+
+MAU_KET_BAI = [
+    "Gặp cảnh này anh em thấy thế nào, để lại bình luận nhé!",
+    "Đúng là đời không thiếu chuyện bất ngờ, anh em cho thêm góc nhìn đi nào!",
+    "Theo bạn thì câu chuyện này kết thúc ra sao?",
+    "Nghe xong thấy có gì đáng lưu ý không, anh em cùng trao đổi nhé!",
+    "Mỗi người một góc nhìn, bạn chấm tình huống này mấy điểm?",
+    "Còn ai chưa rõ chi tiết thì xem thêm và bình luận phía dưới nhé!",
+]
+
 
 def tao_url_google_news(tu_khoa):
     q = urllib.parse.quote(f"{tu_khoa} when:2d")
@@ -41,7 +68,6 @@ def lam_sach_van_ban(raw_html):
 
 
 def doi_cach_dien_dat(text):
-    # Đổi từ/cụm từ để khác câu chữ kênh khác, vẫn giữ đúng nội dung sự việc
     thay_the = [
         (r"\bbị bắt\b", "chính thức bị lực lượng chức năng sờ gáy"),
         (r"\btạm giữ\b", "bị đưa về làm việc và tạm giữ"),
@@ -63,13 +89,16 @@ def viet_lai_loi_doc(tieu_de, tom_tat):
     phu_y = doi_cach_dien_dat(tom_tat)
     phu_y_gon = phu_y[:140].rsplit(" ", 1)[0] if len(phu_y) > 140 else phu_y
 
-    loi = f"Nghe qua câu chuyện này xem có thấy quen không: {y_chinh}. "
+    mo_dau = random.choice(MAU_MO_DAU)
+    ket_bai = random.choice(MAU_KET_BAI)
+
+    loi = f"{mo_dau}{y_chinh}. "
     if phu_y_gon and phu_y_gon.lower() not in y_chinh.lower():
-        loi += f"Cụ thể thì {phu_y_gon}. "
-    loi += "Đúng là lúc làm thì hăng, tới lúc gặp chuyện mới thấy thấm. Anh em nghĩ sao về pha này?"
+        loi += f"{random.choice(MAU_CHUYEN_Y)}{phu_y_gon}. "
+    loi += ket_bai
 
     if len(loi) > 480:
-        loi = loi[:480].rsplit(" ", 1)[0] + ". Anh em nghĩ sao về pha này?"
+        loi = loi[:480].rsplit(" ", 1)[0] + f". {ket_bai}"
     return loi
 
 
