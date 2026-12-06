@@ -9,13 +9,13 @@ import urllib.parse
 import edge_tts
 import feedparser
 import requests
-from moviepy import AudioFileClip, ImageClip
+from moviepy import AudioFileClip, CompositeVideoClip, ImageClip, VideoFileClip, vfx
 from PIL import Image, ImageDraw, ImageFont
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("CHAT_ID", "").strip()
+PEXELS_API_KEY = os.environ.get("PEXELS_API_KEY", "").strip()
 
-# Bật/tắt quét thêm tin toàn cầu (True = lấy cả tin VN + tin lạ/hot quốc tế)
 LAY_TIN_TOAN_CAU = True
 
 TRUY_VAN_VN = (
@@ -41,7 +41,7 @@ MAU_MO_DAU = [
     "Tưởng chỉ là chuyện nhỏ thôi ai ngờ diễn biến lại như thế này: ",
     "Nghe qua sự việc này xem có đáng bàn không: ",
     "Mới đây lại xuất hiện thêm một câu chuyện thu hút nhiều chú ý: ",
-    "Bên trời Tây cũng vừa có chuyện khiến dân mạng bàn tán: ",
+    "Không ít người đang bàn tán xôn xao về vụ việc: ",
 ]
 
 MAU_CHUYEN_Y = [
@@ -131,21 +131,53 @@ def viet_lai_loi_doc(tieu_de, tom_tat):
     return loi
 
 
-def lay_anh_tu_trang_dich(url_google_news):
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-    }
+def chon_tu_khoa_video_pexels(tieu_de):
+    td = tieu_de.lower()
+    if any(k in td for k in ["xe", "giao thông", "đua", "tông", "va chạm", "cảnh sát", "bắt"]):
+        return random.choice(["night city traffic", "police lights night", "highway cars night"])
+    if any(k in td for k in ["tiền", "lừa", "ngân hàng", "vàng", "tài chính"]):
+        return random.choice(["money counting", "smartphone finance", "city business night"])
+    if any(k in td for k in ["vũ trụ", "kỳ lạ", "bí ẩn", "khoa học", "ai"]):
+        return random.choice(["space galaxy stars", "abstract technology", "earth from space"])
+    return random.choice(["city street night", "urban lifestyle", "breaking news abstract"])
+
+
+def tai_video_nen_pexels(tieu_de, file_video_nen):
+    if not PEXELS_API_KEY:
+        return False
+    tu_khoa = chon_tu_khoa_video_pexels(tieu_de)
+    url = (
+        "https://api.pexels.com/videos/search"
+        f"?query={urllib.parse.quote(tu_khoa)}&orientation=portrait&size=medium&per_page=8"
+    )
+    headers = {"Authorization": PEXELS_API_KEY}
     try:
-        res = requests.get(url_google_news, headers=headers, timeout=12, allow_redirects=True)
-        if res.status_code == 200:
-            m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', res.text, re.I)
-            if not m:
-                m = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']', res.text, re.I)
-            if m:
-                return html.unescape(m.group(1))
+        res = requests.get(url, headers=headers, timeout=15)
+        if res.status_code != 200:
+            return False
+        videos = res.json().get("videos", [])
+        if not videos:
+            return False
+        chon = random.choice(videos)
+        video_files = chon.get("video_files", [])
+        link_mp4 = ""
+        for vf in video_files:
+            if vf.get("quality") in ("hd", "sd") and vf.get("width", 0) <= 1080:
+                link_mp4 = vf.get("link", "")
+                if vf.get("height", 0) > vf.get("width", 0):
+                    break
+        if not link_mp4 and video_files:
+            link_mp4 = video_files[0].get("link", "")
+        if not link_mp4:
+            return False
+        r_vid = requests.get(link_mp4, timeout=30)
+        if r_vid.status_code == 200:
+            with open(file_video_nen, "wb") as f:
+                f.write(r_vid.content)
+            return True
     except Exception as e:
-        print("Không lấy được ảnh og:image:", e)
-    return ""
+        print("Lỗi tải video Pexels:", e)
+    return False
 
 
 def tai_lich_su():
@@ -179,85 +211,70 @@ def tai_font(co_chu, dam=True):
     return ImageFont.load_default()
 
 
-def tao_anh_nen_video(url_anh, tieu_de, file_anh_ra):
-    W, H = 1140, 2028
-    canvas = Image.new("RGB", (W, H), (14, 18, 29))
-    draw = ImageDraw.Draw(canvas)
+def tao_lop_chu_overlay(tieu_de, file_png_overlay):
+    W, H = 1080, 1920
+    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
 
-    draw.rectangle([(70, 150), (1070, 240)], fill=(220, 38, 38))
-    font_muc = tai_font(40, dam=True)
-    draw.text((100, 174), "CHUYỆN NÓNG & LẠ • KỂ LẠI KHÁC GÓC", font=font_muc, fill=(255, 255, 255))
+    # Khung nền tối bán trong suốt phía trên để chữ nổi bật trên nền video chuyển động
+    draw.rounded_rectangle([(45, 115), (1035, 620)], radius=28, fill=(10, 14, 24, 205))
+    draw.rounded_rectangle([(70, 140), (1010, 220)], radius=14, fill=(220, 38, 38, 245))
 
-    font_td = tai_font(56, dam=True)
-    cac_dong_td = textwrap.wrap(tieu_de, width=28)[:4]
-    y_text = 280
+    font_muc = tai_font(36, dam=True)
+    draw.text((95, 160), "CHUYỆN NÓNG & LẠ • GÓC NHÌN RIÊNG", font=font_muc, fill=(255, 255, 255, 255))
+
+    font_td = tai_font(52, dam=True)
+    cac_dong_td = textwrap.wrap(tieu_de, width=29)[:4]
+    y_text = 250
     for dong in cac_dong_td:
-        draw.text((75, y_text), dong, font=font_td, fill=(255, 232, 102))
-        y_text += 74
+        draw.text((75, y_text), dong, font=font_td, fill=(255, 232, 102, 255))
+        y_text += 72
 
-    vung_anh_top = y_text + 35
-    vung_anh_cao = 820
-    anh_bai = None
-    if url_anh:
-        try:
-            r = requests.get(url_anh, timeout=15)
-            if r.status_code == 200:
-                with open("temp_raw.jpg", "wb") as f:
-                    f.write(r.content)
-                anh_bai = Image.open("temp_raw.jpg").convert("RGB")
-        except Exception as e:
-            print("Lỗi tải ảnh:", e)
+    # Thanh chân trang bán trong suốt
+    draw.rounded_rectangle([(60, 1660), (1020, 1765)], radius=22, fill=(10, 14, 24, 205))
+    font_footer = tai_font(36, dam=True)
+    draw.text((135, 1692), "Bình luận góc nhìn của bạn ở phía dưới nhé!", font=font_footer, fill=(255, 255, 255, 255))
 
-    if anh_bai:
-        ti_le = min(1000 / anh_bai.width, vung_anh_cao / anh_bai.height)
-        w_moi = int(anh_bai.width * ti_le)
-        h_moi = int(anh_bai.height * ti_le)
-        anh_resize = anh_bai.resize((w_moi, h_moi), Image.Resampling.LANCZOS)
-        draw.rounded_rectangle(
-            [(W - w_moi) // 2 - 8, vung_anh_top + (vung_anh_cao - h_moi) // 2 - 8,
-             (W + w_moi) // 2 + 8, vung_anh_top + (vung_anh_cao - h_moi) // 2 + h_moi + 8],
-            radius=20,
-            fill=(38, 48, 74),
-        )
-        x_dan = (W - w_moi) // 2
-        y_dan = vung_anh_top + (vung_anh_cao - h_moi) // 2
-        canvas.paste(anh_resize, (x_dan, y_dan))
-    else:
-        draw.rounded_rectangle([(70, vung_anh_top), (1070, vung_anh_top + 680)], radius=24, fill=(28, 36, 56))
-        draw.rectangle([(70, vung_anh_top + 310), (1070, vung_anh_top + 370)], fill=(220, 38, 38))
-        font_phu = tai_font(42, dam=True)
-        draw.text((170, vung_anh_top + 318), "ĐANG CẬP NHẬT DIỄN BIẾN SỰ VIỆC", font=font_phu, fill=(255, 255, 255))
-
-    font_footer = tai_font(40, dam=True)
-    draw.text((155, 1785), "Bình luận góc nhìn của bạn ở phía dưới nhé!", font=font_footer, fill=(255, 255, 255))
-
-    canvas.save(file_anh_ra, quality=92)
+    overlay.save(file_png_overlay)
 
 
-def dung_video_mp4(url_anh, tieu_de, loi_doc, file_mp4):
+def dung_video_mp4(tieu_de, loi_doc, file_mp4):
     file_mp3 = "temp_voice.mp3"
-    file_anh = "temp_frame.jpg"
+    file_overlay = "temp_overlay.png"
+    file_video_nen = "temp_bg.mp4"
 
     asyncio.run(tao_file_giong_doc(loi_doc, file_mp3))
-    tao_anh_nen_video(url_anh, tieu_de, file_anh)
+    tao_lop_chu_overlay(tieu_de, file_overlay)
 
     audio = AudioFileClip(file_mp3)
     thoi_luong = audio.duration + 0.5
-    clip = (
-        ImageClip(file_anh)
-        .with_duration(thoi_luong)
-        .resized(lambda t: 1.0 + 0.05 * (t / max(thoi_luong, 1)))
-        .cropped(width=1080, height=1920, x_center=570, y_center=1014)
-        .with_audio(audio)
-    )
-    clip.write_videofile(
-        file_mp4,
-        fps=24,
-        codec="libx264",
-        audio_codec="aac",
-        logger=None,
-    )
-    clip.close()
+
+    co_video_nen = tai_video_nen_pexels(tieu_de, file_video_nen)
+
+    if co_video_nen:
+        nen_raw = VideoFileClip(file_video_nen).without_audio()
+        nen_loop = nen_raw.with_effects([vfx.Loop(duration=thoi_luong)])
+        # Căn vừa khung dọc 1080x1920
+        ti_le = max(1080 / nen_loop.w, 1920 / nen_loop.h)
+        nen_fit = (
+            nen_loop.resized(ti_le)
+            .cropped(width=1080, height=1920, x_center=int(nen_loop.w * ti_le / 2), y_center=int(nen_loop.h * ti_le / 2))
+        )
+        lop_chu = ImageClip(file_overlay).with_duration(thoi_luong)
+        final_clip = CompositeVideoClip([nen_fit, lop_chu]).with_audio(audio)
+        final_clip.write_videofile(file_mp4, fps=24, codec="libx264", audio_codec="aac", logger=None)
+        final_clip.close()
+        nen_raw.close()
+    else:
+        # Dự phòng nếu chưa gắn PEXELS_API_KEY: nền tối + chữ nổi bật
+        nen_mau = Image.new("RGB", (1080, 1920), (16, 22, 36))
+        ov = Image.open(file_overlay).convert("RGBA")
+        nen_mau.paste(ov, (0, 0), ov)
+        nen_mau.save("temp_fallback.jpg", quality=92)
+        clip = ImageClip("temp_fallback.jpg").with_duration(thoi_luong).with_audio(audio)
+        clip.write_videofile(file_mp4, fps=24, codec="libx264", audio_codec="aac", logger=None)
+        clip.close()
+
     audio.close()
 
 
@@ -315,12 +332,10 @@ def chay_quet_tin():
             if any(bad in noi_dung_kiem_tra for bad in TU_KHOA_LOAI_BO):
                 continue
 
-            url_anh = lay_anh_tu_trang_dich(link)
             loi_doc = viet_lai_loi_doc(tieu_de, tom_tat)
-
             file_mp4 = f"tin_{tong_gui + 1}.mp4"
             try:
-                dung_video_mp4(url_anh, tieu_de, loi_doc, file_mp4)
+                dung_video_mp4(tieu_de, loi_doc, file_mp4)
                 nhan_vung = "🌍 Quốc tế" if la_quoc_te else "🇻🇳 Trong nước"
                 caption = (
                     f"🎬 [{nhan_vung}] {tieu_de}\n\n"
