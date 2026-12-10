@@ -1,18 +1,23 @@
+import asyncio
 import html
 import json
 import os
 import random
 import re
+import textwrap
 import urllib.parse
+import edge_tts
 import feedparser
 import requests
+from moviepy import AudioFileClip, ImageClip
+from PIL import Image, ImageDraw, ImageFont
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("CHAT_ID", "").strip()
-PEXELS_API_KEY = os.environ.get("PEXELS_API_KEY", "").strip()
 
-SO_MUC_MOI_LAN = 6
+SO_VIDEO_MOI_LAN = 4
 FILE_LICH_SU = "da_gui.json"
+GIONG_DOC_AI = "vi-VN-NamMinhNeural"  # Có thể đổi sang "vi-VN-HoaiMyNeural"
 
 TRUY_VAN_TIN = (
     "(bắt giữ OR tạm giữ OR khởi tố OR triệt phá OR đua xe OR quái xế "
@@ -30,99 +35,170 @@ def tao_url_rss(tu_khoa):
 
 
 def lam_sach_van_ban(raw_html):
-    text = re.sub(r"<[^>]+>", " ", raw_html or "")
+    text = re.sub(r"<script[^>]*>.*?</script>", " ", raw_html or "", flags=re.S | re.I)
+    text = re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
     text = html.unescape(text)
     text = re.sub(r"\s+", " ", text).strip()
-    text = re.sub(r"\s+-\s+[^-]+$", "", text).strip()
     return text
 
 
-def lay_anh_tu_trang_dich(url_google_news):
+def rut_gon_tieu_de(tieu_de):
+    return re.sub(r"\s+-\s+[^-]+$", "", tieu_de).strip()
+
+
+def lay_thong_tin_bai_bao(url_google_news):
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     }
+    anh_url = ""
+    doan_doc = ""
     try:
         res = requests.get(url_google_news, headers=headers, timeout=12, allow_redirects=True)
-        if res.status_code == 200:
-            m = re.search(
+        if res.status_code == 200 and res.text:
+            m_img = re.search(
                 r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
                 res.text,
                 re.I,
             )
-            if not m:
-                m = re.search(
+            if not m_img:
+                m_img = re.search(
                     r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
                     res.text,
                     re.I,
                 )
-            if m:
-                return html.unescape(m.group(1))
+            if m_img:
+                anh_url = html.unescape(m_img.group(1)).strip()
+
+            cac_p = re.findall(r"<p[^>]*>(.*?)</p>", res.text, flags=re.S | re.I)
+            cau_hop_le = []
+            for p in cac_p:
+                clean_p = lam_sach_van_ban(p)
+                if len(clean_p) >= 40 and "cookie" not in clean_p.lower():
+                    cau_hop_le.append(clean_p)
+                if len(" ".join(cau_hop_le)) >= 320:
+                    break
+            doan_doc = " ".join(cau_hop_le)[:320].strip()
     except Exception as e:
-        print("Không lấy được ảnh:", e)
-    return ""
+        print("Lỗi đọc trang báo:", e)
+    return anh_url, doan_doc
 
 
-def tim_video_pexels(tu_khoa):
-    if not PEXELS_API_KEY:
-        return ""
-    url = (
-        "https://api.pexels.com/videos/search"
-        f"?query={urllib.parse.quote(tu_khoa)}&orientation=portrait&size=medium&per_page=6"
+def tao_loi_doc_ai(tieu_de, tom_tat_rss, doan_doc):
+    y_phu = doan_doc or tom_tat_rss
+    if y_phu and y_phu.lower() not in tieu_de.lower():
+        loi = f"Tin nóng đáng chú ý: {tieu_de}. {y_phu}."
+    else:
+        loi = f"Tin nóng đáng chú ý: {tieu_de}."
+    if len(loi) > 420:
+        loi = loi[:420].rsplit(" ", 1)[0] + "."
+    return loi
+
+
+async def tao_giong_doc_mp3(van_ban, file_mp3):
+    # edge-tts tạo giọng đọc AI tiếng Việt miễn phí, xuất file MP3
+    communicate = edge_tts.Communicate(van_ban, GIONG_DOC_AI, rate="+10%")
+    await communicate.save(file_mp3)
+
+
+def tai_font(co_chu):
+    ds_font = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    for path in ds_font:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, co_chu)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def ve_khung_video(tieu_de, anh_url, file_anh_ra):
+    W, H = 1140, 2028
+    img = Image.new("RGB", (W, H), (14, 17, 26))
+    draw = ImageDraw.Draw(img)
+
+    draw.rounded_rectangle([(75, 140), (430, 205)], radius=16, fill=(220, 38, 38))
+    draw.text((100, 155), "TIN NÓNG HÔM NAY", font=tai_font(32), fill=(255, 255, 255))
+
+    font_td = tai_font(52)
+    cac_dong = textwrap.wrap(tieu_de, width=26)[:4]
+    y_td = 240
+    for dong in cac_dong:
+        draw.text((75, y_td), dong, font=font_td, fill=(255, 255, 255))
+        y_td += 70
+
+    vung_top = max(y_td + 30, 560)
+    vung_cao = 1140
+    anh_bai = None
+    if anh_url:
+        try:
+            r = requests.get(anh_url, timeout=15)
+            if r.status_code == 200 and r.content:
+                with open("temp_raw.jpg", "wb") as f:
+                    f.write(r.content)
+                anh_bai = Image.open("temp_raw.jpg").convert("RGB")
+        except Exception as e:
+            print("Lỗi tải ảnh bài báo:", e)
+
+    draw.rounded_rectangle([(75, vung_top), (W - 75, vung_top + vung_cao)], radius=24, fill=(24, 29, 44))
+    if anh_bai:
+        ti_le = min((W - 190) / anh_bai.width, (vung_cao - 40) / anh_bai.height)
+        mw = max(1, int(anh_bai.width * ti_le))
+        mh = max(1, int(anh_bai.height * ti_le))
+        anh_resize = anh_bai.resize((mw, mh), Image.Resampling.LANCZOS)
+        px = (W - mw) // 2
+        py = vung_top + (vung_cao - mh) // 2
+        img.paste(anh_resize, (px, py))
+    else:
+        font_mh = tai_font(42)
+        dong_mh = textwrap.wrap(tieu_de, width=24)[:3]
+        ym = vung_top + vung_cao // 2 - 70
+        for dm in dong_mh:
+            bb = draw.textbbox((0, 0), dm, font=font_mh)
+            dw = bb[2] - bb[0]
+            draw.text(((W - dw) // 2 - bb[0], ym), dm, font=font_mh, fill=(255, 232, 102))
+            ym += 58
+
+    img.save(file_anh_ra, quality=95)
+
+
+def dung_video_ai_doc(tieu_de, anh_url, loi_doc, file_mp4):
+    file_mp3 = "temp_ai_voice.mp3"
+    file_anh = "temp_frame.jpg"
+
+    asyncio.run(tao_giong_doc_mp3(loi_doc, file_mp3))
+    ve_khung_video(tieu_de, anh_url, file_anh)
+
+    # Dùng cú pháp MoviePy 2.x (with_duration, resized, cropped, with_audio)
+    audio = AudioFileClip(file_mp3)
+    thoi_luong = audio.duration + 0.4
+
+    clip = (
+        ImageClip(file_anh)
+        .with_duration(thoi_luong)
+        .resized(lambda t: 1.0 + 0.04 * (t / max(thoi_luong, 1)))
+        .cropped(width=1080, height=1920, x_center=570, y_center=1014)
+        .with_audio(audio)
     )
-    headers = {"Authorization": PEXELS_API_KEY}
+    clip.write_videofile(file_mp4, fps=24, codec="libx264", audio_codec="aac", logger=None)
+    clip.close()
+    audio.close()
+
+
+def gui_video_telegram(file_mp4, caption):
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo"
     try:
-        res = requests.get(url, headers=headers, timeout=15)
-        if res.status_code == 200:
-            videos = res.json().get("videos", [])
-            if videos:
-                chon = random.choice(videos)
-                for vf in chon.get("video_files", []):
-                    link = vf.get("link", "")
-                    if link and vf.get("width", 0) <= 1080:
-                        return link
-                if chon.get("video_files"):
-                    return chon["video_files"][0].get("link", "")
-    except Exception as e:
-        print("Lỗi tìm video Pexels:", e)
-    return ""
-
-
-def gui_anh_telegram(url_anh, caption):
-    try:
-        r = requests.get(url_anh, timeout=15)
-        if r.status_code != 200 or not r.content:
-            return False
-        with open("temp_img.jpg", "wb") as f:
-            f.write(r.content)
-        url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
-        with open("temp_img.jpg", "rb") as photo:
-            res = requests.post(
-                url,
-                data={"chat_id": CHAT_ID, "caption": caption[:1000]},
-                files={"photo": photo},
-                timeout=30,
-            )
-            return res.status_code == 200
-    except Exception as e:
-        print("Lỗi gửi ảnh Telegram:", e)
-        return False
-
-
-def gui_video_telegram(url_video, caption):
-    try:
-        r = requests.get(url_video, timeout=30)
-        if r.status_code != 200 or not r.content:
-            return False
-        with open("temp_vid.mp4", "wb") as f:
-            f.write(r.content)
-        url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo"
-        with open("temp_vid.mp4", "rb") as vid:
-            res = requests.post(
-                url,
-                data={"chat_id": CHAT_ID, "caption": caption[:1000], "supports_streaming": True},
-                files={"video": vid},
-                timeout=60,
-            )
+        with open(file_mp4, "rb") as vid:
+            files = {"video": vid}
+            data = {
+                "chat_id": CHAT_ID,
+                "caption": caption[:1000],
+                "supports_streaming": True,
+            }
+            res = requests.post(url, data=data, files=files, timeout=90)
             return res.status_code == 200
     except Exception as e:
         print("Lỗi gửi video Telegram:", e)
@@ -146,7 +222,7 @@ def luu_lich_su(da_gui):
         json.dump(sorted(list(da_gui)), f, ensure_ascii=False, indent=2)
 
 
-def chay_lay_anh_video():
+def chay_tao_video_tin():
     da_gui = tai_lich_su()
     feed = feedparser.parse(tao_url_rss(TRUY_VAN_TIN))
     entries = list(getattr(feed, "entries", []))
@@ -155,43 +231,39 @@ def chay_lay_anh_video():
     tong_gui = 0
     co_moi = False
 
-    # 1. Lấy ảnh từ các tin mới có ảnh
     for entry in entries:
-        if tong_gui >= SO_MUC_MOI_LAN:
+        if tong_gui >= SO_VIDEO_MOI_LAN:
             break
         link = getattr(entry, "link", "").strip()
-        tieu_de = lam_sach_van_ban(getattr(entry, "title", ""))
+        tieu_de_goc = lam_sach_van_ban(getattr(entry, "title", ""))
+        tieu_de = rut_gon_tieu_de(tieu_de_goc)
+        tom_tat_rss = lam_sach_van_ban(getattr(entry, "summary", ""))
+
         if not tieu_de or tieu_de in da_gui:
             continue
-        if any(bad in tieu_de.lower() for bad in TU_KHOA_LOAI_BO):
+        if any(bad in f"{tieu_de} {tom_tat_rss}".lower() for bad in TU_KHOA_LOAI_BO):
             continue
 
-        url_anh = lay_anh_tu_trang_dich(link)
-        if not url_anh:
-            continue
+        anh_url, doan_doc = lay_thong_tin_bai_bao(link)
+        loi_doc = tao_loi_doc_ai(tieu_de, tom_tat_rss, doan_doc)
+        file_mp4 = f"video_tin_{tong_gui + 1}.mp4"
 
-        caption = f"🖼️ {tieu_de}\n🔗 {link}"
-        if gui_anh_telegram(url_anh, caption):
-            da_gui.add(tieu_de)
-            tong_gui += 1
-            co_moi = True
-            print("Đã gửi ảnh:", tieu_de)
-
-    # 2. Nếu có PEXELS_API_KEY, gửi kèm 1 video tư liệu ngắn
-    if PEXELS_API_KEY:
-        url_vid = tim_video_pexels("city street night traffic")
-        if url_vid and f"vid::{url_vid}" not in da_gui:
-            if gui_video_telegram(url_vid, "🎥 Video tư liệu ngắn"):
-                da_gui.add(f"vid::{url_vid}")
+        try:
+            dung_video_ai_doc(tieu_de, anh_url, loi_doc, file_mp4)
+            caption = f"🎬 {tieu_de}\n🔗 {link}"
+            if gui_video_telegram(file_mp4, caption):
+                da_gui.add(tieu_de)
                 tong_gui += 1
                 co_moi = True
-                print("Đã gửi video tư liệu.")
+                print("Đã gửi video AI đọc:", tieu_de)
+        except Exception as e:
+            print("Lỗi dựng/gửi video:", e)
 
     if co_moi:
         luu_lich_su(da_gui)
 
-    print(f"Hoàn tất. Tổng ảnh/video đã gửi: {tong_gui}")
+    print(f"Hoàn tất. Đã gửi {tong_gui} video AI tự đọc.")
 
 
 if __name__ == "__main__":
-    chay_lay_anh_video()
+    chay_tao_video_tin()
