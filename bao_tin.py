@@ -15,9 +15,13 @@ from PIL import Image, ImageDraw, ImageFont
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("CHAT_ID", "").strip()
 
-SO_VIDEO_MOI_LAN = 4
+SO_VIDEO_MOI_LAN = 2
 FILE_LICH_SU = "da_gui.json"
-GIONG_DOC_AI = "vi-VN-NamMinhNeural"  # Có thể đổi sang "vi-VN-HoaiMyNeural"
+GIONG_DOC_AI = "vi-VN-NamMinhNeural"  # Đổi sang "vi-VN-HoaiMyNeural" nếu muốn giọng nữ
+CAU_CHOT_CUOI = "Follow tôi để lấy tin chính thống và sớm nhất."
+
+GIOI_HAN_GIAY_TOI_DA = 300.0  # 5 phút = 300 giây
+KY_TU_MOI_GIAY_GOC = 14.5    # Ước lượng tốc độ đọc tiếng Việt ở mức +5%
 
 TRUY_VAN_TIN = (
     "(bắt giữ OR tạm giữ OR khởi tố OR triệt phá OR đua xe OR quái xế "
@@ -26,6 +30,11 @@ TRUY_VAN_TIN = (
 
 TU_KHOA_LOAI_BO = [
     "tự tử", "treo cổ", "nhảy cầu", "tự sát", "cảnh nóng", "khiêu dâm", "lộ clip nhạy cảm"
+]
+
+CUM_RAC_BO_QUA = [
+    "cookie", "bình luận", "chia sẻ bài viết", "quảng cáo", "đọc thêm:",
+    "tin liên quan", "xem thêm:", "theo dõi chúng tôi", "tải app"
 ]
 
 
@@ -47,14 +56,28 @@ def rut_gon_tieu_de(tieu_de):
     return re.sub(r"\s+-\s+[^-]+$", "", tieu_de).strip()
 
 
+def la_doan_bao_hop_le(doan):
+    if len(doan) < 30:
+        return False
+    low = doan.lower()
+    if any(rac in low for rac in CUM_RAC_BO_QUA):
+        return False
+    return True
+
+
 def lay_thong_tin_bai_bao(url_google_news):
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        )
     }
     anh_url = ""
-    doan_doc = ""
+    noi_dung_day_du = ""
+    tai_duoc_bai = False
+
     try:
-        res = requests.get(url_google_news, headers=headers, timeout=12, allow_redirects=True)
+        res = requests.get(url_google_news, headers=headers, timeout=20, allow_redirects=True)
         if res.status_code == 200 and res.text:
             m_img = re.search(
                 r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
@@ -71,33 +94,52 @@ def lay_thong_tin_bai_bao(url_google_news):
                 anh_url = html.unescape(m_img.group(1)).strip()
 
             cac_p = re.findall(r"<p[^>]*>(.*?)</p>", res.text, flags=re.S | re.I)
-            cau_hop_le = []
+            cac_doan = []
             for p in cac_p:
                 clean_p = lam_sach_van_ban(p)
-                if len(clean_p) >= 40 and "cookie" not in clean_p.lower():
-                    cau_hop_le.append(clean_p)
-                if len(" ".join(cau_hop_le)) >= 320:
-                    break
-            doan_doc = " ".join(cau_hop_le)[:320].strip()
+                if not la_doan_bao_hop_le(clean_p):
+                    continue
+                if clean_p not in cac_doan:
+                    cac_doan.append(clean_p)
+
+            if cac_doan:
+                noi_dung_day_du = " ".join(cac_doan).strip()
+                tai_duoc_bai = True
     except Exception as e:
-        print("Lỗi đọc trang báo:", e)
-    return anh_url, doan_doc
+        print("Không tải được toàn văn trang báo:", e)
+
+    return anh_url, noi_dung_day_du, tai_duoc_bai
 
 
-def tao_loi_doc_ai(tieu_de, tom_tat_rss, doan_doc):
-    y_phu = doan_doc or tom_tat_rss
-    if y_phu and y_phu.lower() not in tieu_de.lower():
-        loi = f"Tin nóng đáng chú ý: {tieu_de}. {y_phu}."
+def tao_loi_doc_ai(tieu_de, tom_tat_rss, noi_dung_day_du, tai_duoc_bai):
+    if tai_duoc_bai and noi_dung_day_du:
+        than_bai = noi_dung_day_du
     else:
-        loi = f"Tin nóng đáng chú ý: {tieu_de}."
-    if len(loi) > 420:
-        loi = loi[:420].rsplit(" ", 1)[0] + "."
-    return loi
+        # Chỉ dùng tóm tắt từ RSS khi thực sự không tải được nội dung bài báo
+        than_bai = tom_tat_rss or ""
+
+    if than_bai:
+        than_bai = re.sub(r"\s+", " ", than_bai).strip()
+        if not than_bai.endswith((".", "!", "?")):
+            than_bai += "."
+        return f"{tieu_de}. {than_bai} {CAU_CHOT_CUOI}"
+    return f"{tieu_de}. {CAU_CHOT_CUOI}"
 
 
-async def tao_giong_doc_mp3(van_ban, file_mp3):
-    # edge-tts tạo giọng đọc AI tiếng Việt miễn phí, xuất file MP3
-    communicate = edge_tts.Communicate(van_ban, GIONG_DOC_AI, rate="+10%")
+def tinh_toc_do_doc(van_ban):
+    # Ước lượng thời gian đọc ở tốc độ cơ bản (+5% -> hệ số 1.05)
+    giay_uoc_tinh = (len(van_ban) / KY_TU_MOI_GIAY_GOC) / 1.05
+    if giay_uoc_tinh <= GIOI_HAN_GIAY_TOI_DA:
+        return "+5%"
+
+    # Nếu dài hơn 5 phút, tăng tốc độ đọc lên theo tỷ lệ thời gian (giới hạn tối đa +55% để dễ nghe)
+    he_so = min(giay_uoc_tinh / GIOI_HAN_GIAY_TOI_DA, 1.55)
+    phan_tram_tang = int(round((he_so - 1.0) * 100))
+    return f"+{phan_tram_tang}%"
+
+
+async def tao_giong_doc_mp3(van_ban, file_mp3, toc_do):
+    communicate = edge_tts.Communicate(van_ban, GIONG_DOC_AI, rate=toc_do)
     await communicate.save(file_mp3)
 
 
@@ -169,12 +211,14 @@ def dung_video_ai_doc(tieu_de, anh_url, loi_doc, file_mp4):
     file_mp3 = "temp_ai_voice.mp3"
     file_anh = "temp_frame.jpg"
 
-    asyncio.run(tao_giong_doc_mp3(loi_doc, file_mp3))
+    toc_do = tinh_toc_do_doc(loi_doc)
+    print(f"Tốc độ đọc AI áp dụng: {toc_do} (độ dài chữ: {len(loi_doc)})")
+
+    asyncio.run(tao_giong_doc_mp3(loi_doc, file_mp3, toc_do))
     ve_khung_video(tieu_de, anh_url, file_anh)
 
-    # Dùng cú pháp MoviePy 2.x (with_duration, resized, cropped, with_audio)
     audio = AudioFileClip(file_mp3)
-    thoi_luong = audio.duration + 0.4
+    thoi_luong = audio.duration + 0.5
 
     clip = (
         ImageClip(file_anh)
@@ -198,7 +242,7 @@ def gui_video_telegram(file_mp4, caption):
                 "caption": caption[:1000],
                 "supports_streaming": True,
             }
-            res = requests.post(url, data=data, files=files, timeout=90)
+            res = requests.post(url, data=data, files=files, timeout=180)
             return res.status_code == 200
     except Exception as e:
         print("Lỗi gửi video Telegram:", e)
@@ -244,25 +288,26 @@ def chay_tao_video_tin():
         if any(bad in f"{tieu_de} {tom_tat_rss}".lower() for bad in TU_KHOA_LOAI_BO):
             continue
 
-        anh_url, doan_doc = lay_thong_tin_bai_bao(link)
-        loi_doc = tao_loi_doc_ai(tieu_de, tom_tat_rss, doan_doc)
+        anh_url, noi_dung_day_du, tai_duoc_bai = lay_thong_tin_bai_bao(link)
+        loi_doc = tao_loi_doc_ai(tieu_de, tom_tat_rss, noi_dung_day_du, tai_duoc_bai)
         file_mp4 = f"video_tin_{tong_gui + 1}.mp4"
 
         try:
             dung_video_ai_doc(tieu_de, anh_url, loi_doc, file_mp4)
-            caption = f"🎬 {tieu_de}\n🔗 {link}"
+            che_do = "toàn văn" if tai_duoc_bai else "tóm tắt RSS"
+            caption = f"🎬 [{che_do}] {tieu_de}\n🔗 {link}"
             if gui_video_telegram(file_mp4, caption):
                 da_gui.add(tieu_de)
                 tong_gui += 1
                 co_moi = True
-                print("Đã gửi video AI đọc:", tieu_de)
+                print("Đã gửi video:", tieu_de)
         except Exception as e:
             print("Lỗi dựng/gửi video:", e)
 
     if co_moi:
         luu_lich_su(da_gui)
 
-    print(f"Hoàn tất. Đã gửi {tong_gui} video AI tự đọc.")
+    print(f"Hoàn tất. Đã gửi {tong_gui} video.")
 
 
 if __name__ == "__main__":
