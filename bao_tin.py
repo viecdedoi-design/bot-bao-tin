@@ -9,9 +9,14 @@ import urllib.parse
 import edge_tts
 import feedparser
 import requests
-from bs4 import BeautifulSoup
-from moviepy import AudioFileClip, ImageClip
 from PIL import Image, ImageDraw, ImageFont
+
+try:
+    from moviepy import AudioFileClip, ImageClip
+    MOVIEPY_V2 = True
+except ImportError:
+    from moviepy.editor import AudioFileClip, ImageClip
+    MOVIEPY_V2 = False
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("CHAT_ID", "").strip()
@@ -21,7 +26,7 @@ FILE_LICH_SU = "da_gui.json"
 GIONG_DOC_AI = "vi-VN-NamMinhNeural"
 CAU_CHOT_CUOI = "Follow tôi để lấy tin chính thống và sớm nhất."
 
-GIOI_HAN_GIAY_TOI_DA = 300.0  # 5 phút
+GIOI_HAN_GIAY_TOI_DA = 300.0
 KY_TU_MOI_GIAY_GOC = 14.5
 
 TRUY_VAN_TIN = (
@@ -44,26 +49,17 @@ def tao_url_rss(tu_khoa):
     return f"https://news.google.com/rss/search?q={q}&hl=vi&gl=VN&ceid=VN:vi"
 
 
-def lam_sach_van_ban(text):
-    text = html.unescape(text or "")
+def lam_sach_van_ban(raw_html):
+    text = re.sub(r"<script[^>]*>.*?</script>", " ", raw_html or "", flags=re.S | re.I)
+    text = re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
 
 def rut_gon_tieu_de(tieu_de):
     return re.sub(r"\s+-\s+[^-]+$", "", tieu_de).strip()
-
-
-def theo_doi_link_bao_goc(url_google_news, headers):
-    if not url_google_news:
-        return ""
-    try:
-        res = requests.get(url_google_news, headers=headers, timeout=15, allow_redirects=True)
-        if res.url:
-            return res.url.strip()
-    except Exception as e:
-        print("Lỗi theo dõi link:", e)
-    return url_google_news
 
 
 def la_doan_bao_hop_le(doan):
@@ -83,30 +79,34 @@ def lay_thong_tin_bai_bao(url_google_news):
         ),
         "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8",
     }
-    link_goc = theo_doi_link_bao_goc(url_google_news, headers)
-    print("Link đích:", link_goc)
-
+    link_goc = url_google_news
     anh_url = ""
     noi_dung_day_du = ""
     tai_duoc_bai = False
 
     try:
-        res = requests.get(link_goc, headers=headers, timeout=20, allow_redirects=True)
+        res = requests.get(url_google_news, headers=headers, timeout=20, allow_redirects=True)
+        if res.url:
+            link_goc = res.url.strip()
         if res.status_code == 200 and res.text:
-            soup = BeautifulSoup(res.text, "html.parser")
+            m_img = re.search(
+                r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+                res.text,
+                re.I,
+            )
+            if not m_img:
+                m_img = re.search(
+                    r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+                    res.text,
+                    re.I,
+                )
+            if m_img:
+                anh_url = html.unescape(m_img.group(1)).strip()
 
-            meta_img = soup.find("meta", property="og:image") or soup.find("meta", attrs={"name": "og:image"})
-            if meta_img and meta_img.get("content"):
-                anh_url = meta_img["content"].strip()
-
-            vung_chinh = soup.find("article") or soup.find("main") or soup
-            cac_p = vung_chinh.find_all("p")
-            if not cac_p:
-                cac_p = soup.find_all("p")
-
+            cac_p = re.findall(r"<p[^>]*>(.*?)</p>", res.text, flags=re.S | re.I)
             cac_doan = []
             for p in cac_p:
-                clean_p = lam_sach_van_ban(p.get_text(" ", strip=True))
+                clean_p = lam_sach_van_ban(p)
                 if not la_doan_bao_hop_le(clean_p):
                     continue
                 if clean_p not in cac_doan:
@@ -118,7 +118,7 @@ def lay_thong_tin_bai_bao(url_google_news):
     except Exception as e:
         print("Lỗi tải trang báo:", e)
 
-    print(f"Kết quả tải: tai_duoc={tai_duoc_bai}, so_ky_tu={len(noi_dung_day_du)}, co_anh={bool(anh_url)}")
+    print(f"Link đích: {link_goc} | tai_duoc={tai_duoc_bai}, ky_tu={len(noi_dung_day_du)}, co_anh={bool(anh_url)}")
     return link_goc, anh_url, noi_dung_day_du, tai_duoc_bai
 
 
@@ -227,14 +227,25 @@ def dung_video_ai_doc(tieu_de, anh_url, loi_doc, file_mp4):
     audio = AudioFileClip(file_mp3)
     thoi_luong = audio.duration + 0.5
 
-    clip = (
-        ImageClip(file_anh)
-        .with_duration(thoi_luong)
-        .resized(lambda t: 1.0 + 0.04 * (t / max(thoi_luong, 1)))
-        .cropped(width=1080, height=1920, x_center=570, y_center=1014)
-        .with_audio(audio)
-    )
-    clip.write_videofile(file_mp4, fps=24, codec="libx264", audio_codec="aac", logger=None)
+    if MOVIEPY_V2:
+        clip = (
+            ImageClip(file_anh)
+            .with_duration(thoi_luong)
+            .resized(lambda t: 1.0 + 0.04 * (t / max(thoi_luong, 1)))
+            .cropped(width=1080, height=1920, x_center=570, y_center=1014)
+            .with_audio(audio)
+        )
+        clip.write_videofile(file_mp4, fps=24, codec="libx264", audio_codec="aac", logger=None)
+    else:
+        clip = (
+            ImageClip(file_anh)
+            .set_duration(thoi_luong)
+            .resize(lambda t: 1.0 + 0.04 * (t / max(thoi_luong, 1)))
+            .crop(width=1080, height=1920, x_center=570, y_center=1014)
+            .set_audio(audio)
+        )
+        clip.write_videofile(file_mp4, fps=24, codec="libx264", audio_codec="aac", verbose=False, logger=None)
+
     clip.close()
     audio.close()
 
