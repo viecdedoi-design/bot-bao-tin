@@ -9,6 +9,8 @@ import urllib.parse
 import edge_tts
 import feedparser
 import requests
+from bs4 import BeautifulSoup
+from googlenewsdecoder import gnewsdecoder
 from moviepy import AudioFileClip, ImageClip
 from PIL import Image, ImageDraw, ImageFont
 
@@ -17,11 +19,11 @@ CHAT_ID = os.environ.get("CHAT_ID", "").strip()
 
 SO_VIDEO_MOI_LAN = 2
 FILE_LICH_SU = "da_gui.json"
-GIONG_DOC_AI = "vi-VN-NamMinhNeural"  # Đổi sang "vi-VN-HoaiMyNeural" nếu muốn giọng nữ
+GIONG_DOC_AI = "vi-VN-NamMinhNeural"
 CAU_CHOT_CUOI = "Follow tôi để lấy tin chính thống và sớm nhất."
 
-GIOI_HAN_GIAY_TOI_DA = 300.0  # 5 phút = 300 giây
-KY_TU_MOI_GIAY_GOC = 14.5    # Ước lượng tốc độ đọc tiếng Việt ở mức +5%
+GIOI_HAN_GIAY_TOI_DA = 300.0  # 5 phút
+KY_TU_MOI_GIAY_GOC = 14.5
 
 TRUY_VAN_TIN = (
     "(bắt giữ OR tạm giữ OR khởi tố OR triệt phá OR đua xe OR quái xế "
@@ -34,7 +36,7 @@ TU_KHOA_LOAI_BO = [
 
 CUM_RAC_BO_QUA = [
     "cookie", "bình luận", "chia sẻ bài viết", "quảng cáo", "đọc thêm:",
-    "tin liên quan", "xem thêm:", "theo dõi chúng tôi", "tải app"
+    "tin liên quan", "xem thêm:", "theo dõi chúng tôi", "tải app", "bản quyền thuộc"
 ]
 
 
@@ -43,11 +45,8 @@ def tao_url_rss(tu_khoa):
     return f"https://news.google.com/rss/search?q={q}&hl=vi&gl=VN&ceid=VN:vi"
 
 
-def lam_sach_van_ban(raw_html):
-    text = re.sub(r"<script[^>]*>.*?</script>", " ", raw_html or "", flags=re.S | re.I)
-    text = re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=re.S | re.I)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = html.unescape(text)
+def lam_sach_van_ban(text):
+    text = html.unescape(text or "")
     text = re.sub(r"\s+", " ", text).strip()
     return text
 
@@ -56,8 +55,20 @@ def rut_gon_tieu_de(tieu_de):
     return re.sub(r"\s+-\s+[^-]+$", "", tieu_de).strip()
 
 
+def giai_ma_link_bao(url_google_news):
+    if not url_google_news:
+        return ""
+    try:
+        ket_qua = gnewsdecoder(url_google_news, interval=1)
+        if isinstance(ket_qua, dict) and ket_qua.get("success") and ket_qua.get("decoded_url"):
+            return ket_qua["decoded_url"].strip()
+    except Exception as e:
+        print("Lỗi giải mã link Google News:", e)
+    return url_google_news
+
+
 def la_doan_bao_hop_le(doan):
-    if len(doan) < 30:
+    if len(doan) < 35:
         return False
     low = doan.lower()
     if any(rac in low for rac in CUM_RAC_BO_QUA):
@@ -70,33 +81,34 @@ def lay_thong_tin_bai_bao(url_google_news):
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        )
+        ),
+        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8",
     }
+    link_goc = giai_ma_link_bao(url_google_news)
+    print("Link gốc:", link_goc)
+
     anh_url = ""
     noi_dung_day_du = ""
     tai_duoc_bai = False
 
     try:
-        res = requests.get(url_google_news, headers=headers, timeout=20, allow_redirects=True)
+        res = requests.get(link_goc, headers=headers, timeout=20, allow_redirects=True)
         if res.status_code == 200 and res.text:
-            m_img = re.search(
-                r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
-                res.text,
-                re.I,
-            )
-            if not m_img:
-                m_img = re.search(
-                    r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
-                    res.text,
-                    re.I,
-                )
-            if m_img:
-                anh_url = html.unescape(m_img.group(1)).strip()
+            soup = BeautifulSoup(res.text, "html.parser")
 
-            cac_p = re.findall(r"<p[^>]*>(.*?)</p>", res.text, flags=re.S | re.I)
+            meta_img = soup.find("meta", property="og:image") or soup.find("meta", attrs={"name": "og:image"})
+            if meta_img and meta_img.get("content"):
+                anh_url = meta_img["content"].strip()
+
+            # Ưu tiên vùng nội dung chính nếu có thẻ article / main
+            vung_chinh = soup.find("article") or soup.find("main") or soup
+            cac_p = vung_chinh.find_all("p")
+            if not cac_p:
+                cac_p = soup.find_all("p")
+
             cac_doan = []
             for p in cac_p:
-                clean_p = lam_sach_van_ban(p)
+                clean_p = lam_sach_van_ban(p.get_text(" ", strip=True))
                 if not la_doan_bao_hop_le(clean_p):
                     continue
                 if clean_p not in cac_doan:
@@ -106,16 +118,16 @@ def lay_thong_tin_bai_bao(url_google_news):
                 noi_dung_day_du = " ".join(cac_doan).strip()
                 tai_duoc_bai = True
     except Exception as e:
-        print("Không tải được toàn văn trang báo:", e)
+        print("Lỗi tải bài báo gốc:", e)
 
-    return anh_url, noi_dung_day_du, tai_duoc_bai
+    print(f"Kết quả tải: tai_duoc={tai_duoc_bai}, so_ky_tu={len(noi_dung_day_du)}, co_anh={bool(anh_url)}")
+    return link_goc, anh_url, noi_dung_day_du, tai_duoc_bai
 
 
 def tao_loi_doc_ai(tieu_de, tom_tat_rss, noi_dung_day_du, tai_duoc_bai):
     if tai_duoc_bai and noi_dung_day_du:
         than_bai = noi_dung_day_du
     else:
-        # Chỉ dùng tóm tắt từ RSS khi thực sự không tải được nội dung bài báo
         than_bai = tom_tat_rss or ""
 
     if than_bai:
@@ -127,12 +139,9 @@ def tao_loi_doc_ai(tieu_de, tom_tat_rss, noi_dung_day_du, tai_duoc_bai):
 
 
 def tinh_toc_do_doc(van_ban):
-    # Ước lượng thời gian đọc ở tốc độ cơ bản (+5% -> hệ số 1.05)
     giay_uoc_tinh = (len(van_ban) / KY_TU_MOI_GIAY_GOC) / 1.05
     if giay_uoc_tinh <= GIOI_HAN_GIAY_TOI_DA:
         return "+5%"
-
-    # Nếu dài hơn 5 phút, tăng tốc độ đọc lên theo tỷ lệ thời gian (giới hạn tối đa +55% để dễ nghe)
     he_so = min(giay_uoc_tinh / GIOI_HAN_GIAY_TOI_DA, 1.55)
     phan_tram_tang = int(round((he_so - 1.0) * 100))
     return f"+{phan_tram_tang}%"
@@ -278,7 +287,7 @@ def chay_tao_video_tin():
     for entry in entries:
         if tong_gui >= SO_VIDEO_MOI_LAN:
             break
-        link = getattr(entry, "link", "").strip()
+        link_rss = getattr(entry, "link", "").strip()
         tieu_de_goc = lam_sach_van_ban(getattr(entry, "title", ""))
         tieu_de = rut_gon_tieu_de(tieu_de_goc)
         tom_tat_rss = lam_sach_van_ban(getattr(entry, "summary", ""))
@@ -288,14 +297,14 @@ def chay_tao_video_tin():
         if any(bad in f"{tieu_de} {tom_tat_rss}".lower() for bad in TU_KHOA_LOAI_BO):
             continue
 
-        anh_url, noi_dung_day_du, tai_duoc_bai = lay_thong_tin_bai_bao(link)
+        link_goc, anh_url, noi_dung_day_du, tai_duoc_bai = lay_thong_tin_bai_bao(link_rss)
         loi_doc = tao_loi_doc_ai(tieu_de, tom_tat_rss, noi_dung_day_du, tai_duoc_bai)
         file_mp4 = f"video_tin_{tong_gui + 1}.mp4"
 
         try:
             dung_video_ai_doc(tieu_de, anh_url, loi_doc, file_mp4)
             che_do = "toàn văn" if tai_duoc_bai else "tóm tắt RSS"
-            caption = f"🎬 [{che_do}] {tieu_de}\n🔗 {link}"
+            caption = f"🎬 [{che_do}] {tieu_de}\n🔗 {link_goc}"
             if gui_video_telegram(file_mp4, caption):
                 da_gui.add(tieu_de)
                 tong_gui += 1
