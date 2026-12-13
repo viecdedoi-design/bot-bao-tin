@@ -23,7 +23,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install feedparser requests beautifulsoup4 googlenewsdecoder edge-tts moviepy pillow
+          pip install feedparser requests beautifulsoup4 edge-tts moviepy pillow
 
       - name: Run bao_tin.py
         env:
