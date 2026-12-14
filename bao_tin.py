@@ -26,7 +26,7 @@ FILE_LICH_SU = "da_gui.json"
 GIONG_DOC_AI = "vi-VN-NamMinhNeural"
 CAU_CHOT_CUOI = "Follow tôi để lấy tin chính thống và sớm nhất."
 
-GIOI_HAN_GIAY_TOI_DA = 300.0
+GIOI_HAN_GIAY_TOI_DA = 300.0  # 5 phút
 KY_TU_MOI_GIAY_GOC = 14.5
 
 TRUY_VAN_TIN = (
@@ -40,7 +40,8 @@ TU_KHOA_LOAI_BO = [
 
 CUM_RAC_BO_QUA = [
     "cookie", "bình luận", "chia sẻ bài viết", "quảng cáo", "đọc thêm:",
-    "tin liên quan", "xem thêm:", "theo dõi chúng tôi", "tải app", "bản quyền thuộc"
+    "tin liên quan", "xem thêm:", "theo dõi chúng tôi", "tải app",
+    "bản quyền thuộc", "ảnh:", "nguồn ảnh", "xem clip:", "video:"
 ]
 
 
@@ -52,6 +53,7 @@ def tao_url_rss(tu_khoa):
 def lam_sach_van_ban(raw_html):
     text = re.sub(r"<script[^>]*>.*?</script>", " ", raw_html or "", flags=re.S | re.I)
     text = re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=re.S | re.I)
+    text = re.sub(r"<figcaption[^>]*>.*?</figcaption>", " ", text, flags=re.S | re.I)
     text = re.sub(r"<[^>]+>", " ", text)
     text = html.unescape(text)
     text = re.sub(r"\s+", " ", text).strip()
@@ -62,13 +64,59 @@ def rut_gon_tieu_de(tieu_de):
     return re.sub(r"\s+-\s+[^-]+$", "", tieu_de).strip()
 
 
-def la_doan_bao_hop_le(doan):
-    if len(doan) < 35:
+def chuan_hoa_so_sanh(cau):
+    s = cau.lower()
+    s = re.sub(r"[^\w\sàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def la_cau_hop_le(cau):
+    if len(cau) < 20:
         return False
-    low = doan.lower()
+    low = cau.lower()
     if any(rac in low for rac in CUM_RAC_BO_QUA):
         return False
     return True
+
+
+def tach_cau(van_ban):
+    # Tách theo dấu chấm, chấm than, chấm hỏi hoặc xuống dòng
+    parts = re.split(r"(?<=[.!?…])\s+|\n+", van_ban or "")
+    ket_qua = []
+    for p in parts:
+        c = re.sub(r"\s+", " ", p).strip(" -–—•·")
+        if la_cau_hop_le(c):
+            if not c.endswith((".", "!", "?")):
+                c += "."
+            ket_qua.append(c)
+    return ket_qua
+
+
+def loc_cau_khong_lap(danh_sach_cau, da_co_chuan_hoa=None):
+    if da_co_chuan_hoa is None:
+        da_co_chuan_hoa = set()
+
+    cau_sach = []
+    for cau in danh_sach_cau:
+        key = chuan_hoa_so_sanh(cau)
+        if not key or len(key) < 15:
+            continue
+
+        # Bỏ qua nếu câu trùng khớp hoặc nằm gọn trong câu đã đọc trước đó
+        bi_lap = False
+        for da_doc in da_co_chuan_hoa:
+            if key == da_doc or key in da_doc or da_doc in key:
+                bi_lap = True
+                break
+
+        if bi_lap:
+            continue
+
+        da_co_chuan_hoa.add(key)
+        cau_sach.append(cau)
+
+    return cau_sach
 
 
 def lay_thong_tin_bai_bao(url_google_news):
@@ -81,7 +129,7 @@ def lay_thong_tin_bai_bao(url_google_news):
     }
     link_goc = url_google_news
     anh_url = ""
-    noi_dung_day_du = ""
+    noi_dung_sach = ""
     tai_duoc_bai = False
 
     try:
@@ -104,36 +152,44 @@ def lay_thong_tin_bai_bao(url_google_news):
                 anh_url = html.unescape(m_img.group(1)).strip()
 
             cac_p = re.findall(r"<p[^>]*>(.*?)</p>", res.text, flags=re.S | re.I)
-            cac_doan = []
+            tat_ca_cau = []
             for p in cac_p:
                 clean_p = lam_sach_van_ban(p)
-                if not la_doan_bao_hop_le(clean_p):
+                if not clean_p:
                     continue
-                if clean_p not in cac_doan:
-                    cac_doan.append(clean_p)
+                tat_ca_cau.extend(tach_cau(clean_p))
 
-            if cac_doan:
-                noi_dung_day_du = " ".join(cac_doan).strip()
+            cau_khong_lap = loc_cau_khong_lap(tat_ca_cau)
+            if cau_khong_lap:
+                noi_dung_sach = " ".join(cau_khong_lap).strip()
                 tai_duoc_bai = True
     except Exception as e:
         print("Lỗi tải trang báo:", e)
 
-    print(f"Link đích: {link_goc} | tai_duoc={tai_duoc_bai}, ky_tu={len(noi_dung_day_du)}, co_anh={bool(anh_url)}")
-    return link_goc, anh_url, noi_dung_day_du, tai_duoc_bai
+    print(
+        f"Link đích: {link_goc} | tai_duoc={tai_duoc_bai} | "
+        f"ky_tu={len(noi_dung_sach)} | co_anh={bool(anh_url)}"
+    )
+    return link_goc, anh_url, noi_dung_sach, tai_duoc_bai
 
 
-def tao_loi_doc_ai(tieu_de, tom_tat_rss, noi_dung_day_du, tai_duoc_bai):
-    if tai_duoc_bai and noi_dung_day_du:
-        than_bai = noi_dung_day_du
-    else:
-        than_bai = tom_tat_rss or ""
+def tao_loi_doc_ai(tieu_de, tom_tat_rss, noi_dung_sach, tai_duoc_bai):
+    da_co = set()
+    tieu_de_chuan = tieu_de.strip()
+    if not tieu_de_chuan.endswith((".", "!", "?")):
+        tieu_de_chuan += "."
 
-    if than_bai:
-        than_bai = re.sub(r"\s+", " ", than_bai).strip()
-        if not than_bai.endswith((".", "!", "?")):
-            than_bai += "."
-        return f"{tieu_de}. {than_bai} {CAU_CHOT_CUOI}"
-    return f"{tieu_de}. {CAU_CHOT_CUOI}"
+    # Ghi nhận tiêu đề trước để thân bài không lặp lại nguyên tiêu đề
+    loc_cau_khong_lap([tieu_de_chuan], da_co)
+
+    nguon_than = noi_dung_sach if (tai_duoc_bai and noi_dung_sach) else (tom_tat_rss or "")
+    cac_cau_than = loc_cau_khong_lap(tach_cau(nguon_than), da_co)
+
+    if cac_cau_than:
+        than_bai = " ".join(cac_cau_than).strip()
+        return f"{tieu_de_chuan} {than_bai} {CAU_CHOT_CUOI}".strip()
+
+    return f"{tieu_de_chuan} {CAU_CHOT_CUOI}".strip()
 
 
 def tinh_toc_do_doc(van_ban):
@@ -251,6 +307,9 @@ def dung_video_ai_doc(tieu_de, anh_url, loi_doc, file_mp4):
 
 
 def gui_video_telegram(file_mp4, caption):
+    if not BOT_TOKEN or not CHAT_ID:
+        print("Thiếu BOT_TOKEN hoặc CHAT_ID trong biến môi trường.")
+        return False
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo"
     try:
         with open(file_mp4, "rb") as vid:
@@ -261,6 +320,8 @@ def gui_video_telegram(file_mp4, caption):
                 "supports_streaming": True,
             }
             res = requests.post(url, data=data, files=files, timeout=180)
+            if res.status_code != 200:
+                print("Telegram trả về lỗi:", res.status_code, res.text[:300])
             return res.status_code == 200
     except Exception as e:
         print("Lỗi gửi video Telegram:", e)
@@ -306,8 +367,8 @@ def chay_tao_video_tin():
         if any(bad in f"{tieu_de} {tom_tat_rss}".lower() for bad in TU_KHOA_LOAI_BO):
             continue
 
-        link_goc, anh_url, noi_dung_day_du, tai_duoc_bai = lay_thong_tin_bai_bao(link_rss)
-        loi_doc = tao_loi_doc_ai(tieu_de, tom_tat_rss, noi_dung_day_du, tai_duoc_bai)
+        link_goc, anh_url, noi_dung_sach, tai_duoc_bai = lay_thong_tin_bai_bao(link_rss)
+        loi_doc = tao_loi_doc_ai(tieu_de, tom_tat_rss, noi_dung_sach, tai_duoc_bai)
         file_mp4 = f"video_tin_{tong_gui + 1}.mp4"
 
         try:
